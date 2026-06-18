@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Text } from '@react-three/drei';
 import * as THREE from 'three';
@@ -16,7 +16,6 @@ function colIndex(col: string) {
 function cellCenter(col: string, row: number) {
   const ci = colIndex(col);
   const ri = row - 1;
-  // Origin at grid center
   const offsetX = -(GRID_COLS.length * CELL_SIZE) / 2 + CELL_SIZE / 2;
   const offsetZ = -(GRID_ROWS.length * CELL_SIZE) / 2 + CELL_SIZE / 2;
   return {
@@ -25,9 +24,97 @@ function cellCenter(col: string, row: number) {
   };
 }
 
-function GridFloor() {
+// Interactive clickable grid cell
+function InteractiveCell({
+  col,
+  row,
+  isOccupied,
+  isHighlighted,
+  highlightColor,
+  interactiveMode,
+  onClick,
+}: {
+  col: string;
+  row: number;
+  isOccupied: boolean;
+  isHighlighted: boolean;
+  highlightColor?: string;
+  interactiveMode: 'place' | 'path' | null;
+  onClick?: (col: string, row: number) => void;
+}) {
+  const meshRef = useRef<THREE.Mesh>(null);
+  const [hovered, setHovered] = useState(false);
+  const ci = GRID_COLS.indexOf(col);
+  const ri = row - 1;
+  const isEven = (ci + ri) % 2 === 0;
+  const { x, z } = cellCenter(col, row);
+
+  const isClickable = interactiveMode ? (interactiveMode === 'path' || !isOccupied) : false;
+
+  // Determine tile color
+  let tileColor = isEven ? '#E2E8F0' : '#EEF2F7';
+  if (isHighlighted) {
+    tileColor = highlightColor || '#3B82F6';
+  } else if (hovered && isClickable) {
+    tileColor = interactiveMode === 'place' ? '#93C5FD' : '#6EE7B7';
+  }
+
+  const tileOpacity = isHighlighted ? 0.5 : (hovered && isClickable) ? 0.4 : 1;
+
+  return (
+    <mesh
+      ref={meshRef}
+      rotation={[-Math.PI / 2, 0, 0]}
+      position={[x, isHighlighted ? 0.04 : -0.01, z]}
+      onPointerOver={(e) => {
+        if (isClickable) {
+          e.stopPropagation();
+          setHovered(true);
+          document.body.style.cursor = 'pointer';
+        }
+      }}
+      onPointerOut={() => {
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+      onClick={(e) => {
+        if (isClickable && onClick) {
+          e.stopPropagation();
+          onClick(col, row);
+        }
+      }}
+    >
+      <planeGeometry args={[CELL_SIZE - 0.06, CELL_SIZE - 0.06]} />
+      <meshStandardMaterial
+        color={tileColor}
+        roughness={0.95}
+        transparent={isHighlighted || (hovered && isClickable) || undefined}
+        opacity={tileOpacity}
+      />
+    </mesh>
+  );
+}
+
+function GridFloor({
+  occupiedCells,
+  highlightCells,
+  interactiveMode,
+  onCellClick,
+}: {
+  occupiedCells: Set<string>;
+  highlightCells: { col: string; row: number; color: string }[];
+  interactiveMode: 'place' | 'path' | null;
+  onCellClick?: (col: string, row: number) => void;
+}) {
   const totalW = GRID_COLS.length * CELL_SIZE;
   const totalD = GRID_ROWS.length * CELL_SIZE;
+
+  // Build highlight lookup
+  const highlightMap = useMemo(() => {
+    const m = new globalThis.Map<string, string>();
+    for (const h of highlightCells) m.set(`${h.col}${h.row}`, h.color);
+    return m;
+  }, [highlightCells]);
 
   return (
     <group>
@@ -37,16 +124,22 @@ function GridFloor() {
         <meshStandardMaterial color="#F1F5F9" roughness={0.9} />
       </mesh>
 
-      {/* Grid cell tiles */}
-      {GRID_COLS.map((col, ci) =>
-        GRID_ROWS.map((row, ri) => {
-          const { x, z } = cellCenter(col, row);
-          const isEven = (ci + ri) % 2 === 0;
+      {/* Interactive grid cell tiles */}
+      {GRID_COLS.map((col) =>
+        GRID_ROWS.map((row) => {
+          const key = `${col}${row}`;
+          const hlColor = highlightMap.get(key);
           return (
-            <mesh key={`tile-${col}${row}`} rotation={[-Math.PI / 2, 0, 0]} position={[x, -0.01, z]}>
-              <planeGeometry args={[CELL_SIZE - 0.06, CELL_SIZE - 0.06]} />
-              <meshStandardMaterial color={isEven ? '#E2E8F0' : '#EEF2F7'} roughness={0.95} />
-            </mesh>
+            <InteractiveCell
+              key={`tile-${key}`}
+              col={col}
+              row={row}
+              isOccupied={occupiedCells.has(key)}
+              isHighlighted={!!hlColor}
+              highlightColor={hlColor}
+              interactiveMode={interactiveMode}
+              onClick={onCellClick}
+            />
           );
         })
       )}
@@ -97,7 +190,6 @@ function GridFloor() {
       {[...Array(GRID_COLS.length + 1)].map((_, i) => {
         const offsetX = -(GRID_COLS.length * CELL_SIZE) / 2;
         const x = offsetX + i * CELL_SIZE;
-        const totalD = GRID_ROWS.length * CELL_SIZE;
         return (
           <mesh key={`vline-${i}`} position={[x, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.04, totalD]} />
@@ -108,7 +200,6 @@ function GridFloor() {
       {[...Array(GRID_ROWS.length + 1)].map((_, i) => {
         const offsetZ = -(GRID_ROWS.length * CELL_SIZE) / 2;
         const z = offsetZ + i * CELL_SIZE;
-        const totalW = GRID_COLS.length * CELL_SIZE;
         return (
           <mesh key={`hline-${i}`} position={[0, 0.01, z]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[totalW, 0.04]} />
@@ -124,10 +215,14 @@ function RackBlock({
   rack,
   isSelected,
   onSelect,
+  interactiveMode,
+  onCellClick,
 }: {
   rack: RackWithPosition;
   isSelected: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string | null) => void;
+  interactiveMode?: 'place' | 'path' | null;
+  onCellClick?: (col: string, row: number) => void;
 }) {
   // Safety: skip rendering if rack has no valid grid position
   if (!rack.grid_col || !rack.grid_row) return null;
@@ -144,17 +239,79 @@ function RackBlock({
   const offsetX = (((rack.grid_col_span || 1) - 1) * CELL_SIZE) / 2;
   const offsetZ = (((rack.grid_row_span || 1) - 1) * CELL_SIZE) / 2;
 
+  // Determine if the rack is wider along X (width) or Z (depth) to place labels on the longer sides
+  const isWiderThanDeep = rackW >= rackD;
+  const frontPos: [number, number, number] = isWiderThanDeep
+    ? [0, rackHeight / 2, rackD / 2 + 0.015]
+    : [rackW / 2 + 0.015, rackHeight / 2, 0];
+  const backPos: [number, number, number] = isWiderThanDeep
+    ? [0, rackHeight / 2, -rackD / 2 - 0.015]
+    : [-rackW / 2 - 0.015, rackHeight / 2, 0];
+
+  const frontRot: [number, number, number] = isWiderThanDeep
+    ? [0, 0, 0]
+    : [0, Math.PI / 2, 0];
+  const backRot: [number, number, number] = isWiderThanDeep
+    ? [0, Math.PI, 0]
+    : [0, -Math.PI / 2, 0];
+
   return (
     <group
       position={[x + offsetX, 0, z + offsetZ]}
       rotation={[0, ((rack.rotation || 0) * Math.PI) / 180, 0]}
-      onClick={(e) => { e.stopPropagation(); onSelect(rack.id); }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (interactiveMode === 'path') {
+          onCellClick?.(rack.grid_col, rack.grid_row);
+        } else {
+          onSelect(rack.id);
+        }
+      }}
+      onPointerOver={(e) => {
+        if (interactiveMode === 'path') {
+          e.stopPropagation();
+          document.body.style.cursor = 'pointer';
+        }
+      }}
+      onPointerOut={() => {
+        if (interactiveMode === 'path') {
+          document.body.style.cursor = 'default';
+        }
+      }}
     >
       {/* Main body */}
       <mesh position={[0, rackHeight / 2, 0]} castShadow>
         <boxGeometry args={[rackW, rackHeight, rackD]} />
         <meshStandardMaterial color={bodyColor} metalness={0.2} roughness={0.6} transparent opacity={0.9} />
       </mesh>
+
+      {/* Front and Back indicators */}
+      <Text
+        position={frontPos}
+        rotation={frontRot}
+        fontSize={0.22}
+        color="#475569"
+        anchorX="center"
+        anchorY="middle"
+        outlineWidth={0.02}
+        outlineColor="#ffffff"
+        fontWeight="bold"
+      >
+        MẶT TRƯỚC
+      </Text>
+      <Text
+        position={backPos}
+        rotation={backRot}
+        fontSize={0.22}
+        color="#10B981"
+        anchorX="center"
+        anchorY="middle"
+        outlineWidth={0.02}
+        outlineColor="#ffffff"
+        fontWeight="bold"
+      >
+        LẤY HÀNG (MẶT SAU)
+      </Text>
 
       {/* Shelf lines */}
       {Array.from({ length: rack.level_count }).map((_, i) => (
@@ -207,7 +364,7 @@ function RackBlock({
         outlineWidth={0.015}
         outlineColor="#ffffff"
       >
-        {`${rack.grid_col}${rack.grid_row}${rack.grid_col_span > 1 || rack.grid_row_span > 1 ? ` (${rack.grid_col_span}×${rack.grid_row_span})` : ''}`}
+        {`${rack.grid_col}${rack.grid_row}${(rack.grid_col_span || 1) > 1 || (rack.grid_row_span || 1) > 1 ? ` (${rack.grid_col_span}×${rack.grid_row_span})` : ''}`}
       </Text>
 
       {/* Cell usage */}
@@ -285,7 +442,46 @@ function PathLine({ path }: { path: WarehousePath }) {
   );
 }
 
-// Cell highlight (for path drawing hover)
+// Path waypoint numbers displayed on the 3D map
+function PathWaypoints({
+  points,
+  color,
+}: {
+  points: { col: string; row: number }[];
+  color: string;
+}) {
+  return (
+    <group>
+      {points.map((p, i) => {
+        const { x, z } = cellCenter(p.col, p.row);
+        return (
+          <group key={`wp-${i}`}>
+            {/* Circle marker */}
+            <mesh position={[x, 0.06, z]} rotation={[-Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[0.5, 24]} />
+              <meshStandardMaterial color={color} transparent opacity={0.7} />
+            </mesh>
+            {/* Number label */}
+            <Text
+              position={[x, 0.6, z]}
+              fontSize={0.45}
+              color={color}
+              anchorX="center"
+              anchorY="middle"
+              outlineWidth={0.04}
+              outlineColor="#ffffff"
+              fontWeight="bold"
+            >
+              {String(i + 1)}
+            </Text>
+          </group>
+        );
+      })}
+    </group>
+  );
+}
+
+// Cell highlight (for placement preview / path drawing)
 function CellHighlight({
   col, row, color, opacity = 0.3,
 }: { col: string; row: number; color: string; opacity?: number }) {
@@ -305,6 +501,10 @@ export default function WarehouseMap3D({
   onSelectRack,
   highlightCells,
   pathPoints,
+  pathColor,
+  interactiveMode,
+  onCellClick,
+  occupiedCells,
 }: {
   racks: RackWithPosition[];
   paths: WarehousePath[];
@@ -312,10 +512,16 @@ export default function WarehouseMap3D({
   onSelectRack: (id: string | null) => void;
   highlightCells?: { col: string; row: number; color: string }[];
   pathPoints?: { col: string; row: number }[];
+  pathColor?: string;
+  interactiveMode?: 'place' | 'path' | null;
+  onCellClick?: (col: string, row: number) => void;
+  occupiedCells?: Set<string>;
 }) {
   const totalW = GRID_COLS.length * CELL_SIZE;
   const totalD = GRID_ROWS.length * CELL_SIZE;
   const camDist = Math.max(totalW, totalD) * 0.9;
+
+  const safeOccupied = useMemo(() => occupiedCells || new Set<string>(), [occupiedCells]);
 
   // Preview path line while drawing
   const previewPath = useMemo(() => {
@@ -339,18 +545,28 @@ export default function WarehouseMap3D({
         <directionalLight position={[20, 30, 15]} intensity={1.0} castShadow shadow-mapSize={[2048, 2048]} />
         <directionalLight position={[-15, 20, -10]} intensity={0.35} />
 
-        <GridFloor />
+        <GridFloor
+          occupiedCells={safeOccupied}
+          highlightCells={highlightCells || []}
+          interactiveMode={interactiveMode || null}
+          onCellClick={onCellClick}
+        />
 
-        {/* Highlight cells (path drawing) */}
+        {/* Highlight cells (placement preview) */}
         {(highlightCells || []).map((h) => (
-          <CellHighlight key={`${h.col}${h.row}`} col={h.col} row={h.row} color={h.color} />
+          <CellHighlight key={`hl-${h.col}${h.row}`} col={h.col} row={h.row} color={h.color} />
         ))}
 
         {/* Path preview while drawing */}
         {previewPath && (
           <mesh geometry={previewPath}>
-            <meshStandardMaterial color="#94A3B8" transparent opacity={0.6} />
+            <meshStandardMaterial color={pathColor || '#94A3B8'} transparent opacity={0.6} />
           </mesh>
+        )}
+
+        {/* Path waypoint numbers */}
+        {pathPoints && pathPoints.length > 0 && (
+          <PathWaypoints points={pathPoints} color={pathColor || '#10B981'} />
         )}
 
         {paths.map((p) => (
@@ -363,6 +579,8 @@ export default function WarehouseMap3D({
             rack={rack}
             isSelected={selectedRackId === rack.id}
             onSelect={onSelectRack}
+            interactiveMode={interactiveMode}
+            onCellClick={onCellClick}
           />
         ))}
 
